@@ -2,13 +2,13 @@
     {
         "name": "json-merge3",
         "path": "dist/index.js",
-        "limit": "4.7 kB",
+        "limit": "4.9 kB",
         "gzip": true
     },
     {
         "name": "json-merge3 (cjs)",
         "path": "dist/index.cjs",
-        "limit": "4.8 kB",
+        "limit": "5 kB",
         "gzip": true
     },
     {

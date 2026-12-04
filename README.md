@@ -29,7 +29,7 @@ result.conflicts; // [{ kind: 'value', path: '/title', base: 'Draft', ours: 'Rea
 - **Settles conflicts by rule** — `counter`, `max`, `min`, `ours`, `theirs`, `base` per path, or your own `resolve` callback.
 - **Structural sharing** — untouched branches keep their identity, so `React.memo` and selectors keep working.
 - **Safe** — never mutates inputs, rejects non-JSON input with a path, immune to `__proto__` pollution.
-- **Small** — zero dependencies, ~4.5 kB gzipped, ESM + CJS, Node 18+, browsers, Deno, Bun, Workers.
+- **Small** — zero dependencies, ~4.9 kB gzipped, ESM + CJS, Node 18+, browsers, Deno, Bun, Workers.
 
 ```sh
 npm install json-merge3
@@ -114,9 +114,14 @@ merge3(base, ours, theirs, {
 | `{ by: 'id' }` | Elements match by `element.id` (a string or number, unique per array). Each element merges recursively; inserts land next to their neighbours; deletes apply; a reorder by one side is kept. |
 
 With `{ by }`, conflicts inside elements are addressed by **id, not index**:
-`/items/42/title`. Ids are checked everywhere the rule applies — a duplicate or
-missing id throws a `MergeInputError` even in a part of the document that did
-not change.
+`/items/42/title`. Such a path is pointer syntax, but it does not resolve
+against the document with a generic RFC 6901 library (`jsonpointer`,
+`fast-json-patch`): there `/items/42` means the element at index 42. Look the
+element up by its id instead. Ids are checked everywhere the rule applies — a
+duplicate or missing id throws a `MergeInputError` even in a part of the
+document that did not change. Ids keep their type: `1` and `'1'` are different
+elements, and a merge never turns one into the other. One array cannot hold
+both, since their conflict paths would be the same.
 
 Ordering follows a few simple rules:
 
@@ -137,21 +142,21 @@ not — say, a `tags` field both sides added — the merge then starts from `[]`
 ```ts
 interface Conflict {
     kind: 'value' | 'type' | 'add-add' | 'delete-edit' | 'edit-delete' | 'order';
-    path: string; // RFC 6901 JSON Pointer, '' for the root
+    path: string; // JSON Pointer syntax, '' for the root; id-merged arrays use ids, not indexes
     base?: Json; // a side with nothing there is left out
     ours?: Json;
     theirs?: Json;
 }
 ```
 
-| Kind          | Meaning                                                     |
-| ------------- | ----------------------------------------------------------- |
-| `value`       | Both sides changed the value differently, same type.        |
-| `type`        | Both sides changed it and the types no longer agree.        |
-| `add-add`     | The member is new on both sides, with different values.     |
-| `delete-edit` | Ours deleted it, theirs changed it.                         |
-| `edit-delete` | Ours changed it, theirs deleted it.                         |
-| `order`       | Both sides reordered an id-merged array, in different ways. |
+| Kind          | Meaning                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `value`       | Both sides changed the value differently, same type.                                                                                          |
+| `type`        | Both sides changed it and the types no longer agree.                                                                                          |
+| `add-add`     | The member is new on both sides, with different values. Two added objects are merged member by member instead with `mergeAddedObjects: true`. |
+| `delete-edit` | Ours deleted it, theirs changed it.                                                                                                           |
+| `edit-delete` | Ours changed it, theirs deleted it.                                                                                                           |
+| `order`       | Both sides reordered an id-merged array, in different ways.                                                                                   |
 
 Conflicts come sorted by path, segment by segment in UTF-16 order. `result.value`
 is always a complete document: unresolved conflicts take the `prefer` side
@@ -212,13 +217,14 @@ whether a strategy or `resolve` made it — useful for audit logs.
 
 Returns `{ ok, value, conflicts, resolved }`.
 
-| Option       | Default  | Description                                          |
-| ------------ | -------- | ---------------------------------------------------- |
-| `prefer`     | `'ours'` | Which side fills in unresolved conflicts in `value`. |
-| `arrays`     | `{}`     | Array rules by path pattern.                         |
-| `strategies` | `{}`     | Conflict strategies by path pattern.                 |
-| `resolve`    | —        | Callback for conflicts no strategy settled.          |
-| `maxDepth`   | `512`    | Inputs nested deeper than this are rejected.         |
+| Option              | Default  | Description                                                                  |
+| ------------------- | -------- | ---------------------------------------------------------------------------- |
+| `prefer`            | `'ours'` | Which side fills in unresolved conflicts in `value`.                         |
+| `arrays`            | `{}`     | Array rules by path pattern.                                                 |
+| `strategies`        | `{}`     | Conflict strategies by path pattern.                                         |
+| `resolve`           | —        | Callback for conflicts no strategy settled.                                  |
+| `mergeAddedObjects` | `false`  | Merge an object both sides added member by member, as if the base were `{}`. |
+| `maxDepth`          | `512`    | Inputs nested deeper than this are rejected.                                 |
 
 Inputs must be JSON values: plain objects, arrays, strings, finite numbers,
 booleans and `null`. Object members set to `undefined` count as absent. Anything
@@ -257,7 +263,8 @@ escaping. `fromPointer` throws a `TypeError` for strings that are not pointers.
 (August 2026) specifies a deterministic three-way merge for JSON objects and
 scalars. For documents without arrays, `json-merge3` follows the same rules — the
 same equality, presence matrix and path ordering — and its conflict kinds map
-one to one:
+one to one. `mergeAddedObjects: true` departs from it: the draft reports an
+object both sides added as one `add_add`.
 
 | Draft                       | json-merge3   |
 | --------------------------- | ------------- |

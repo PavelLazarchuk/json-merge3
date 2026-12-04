@@ -35,6 +35,7 @@ export interface MergeOptions {
     readonly arrays?: Readonly<Record<string, ArrayRule>>;
     readonly strategies?: Readonly<Record<string, Strategy>>;
     readonly resolve?: (conflict: Conflict) => Resolution | undefined | void;
+    readonly mergeAddedObjects?: boolean;
     readonly maxDepth?: number;
 }
 

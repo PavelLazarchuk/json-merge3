@@ -219,10 +219,10 @@ describe('values from resolve() must fit where they land', () => {
                 ...byId,
                 resolve: () => ({ value }) as Resolution,
             });
-        expect(run(5)).toThrow('resolve() at /items/1: must be an object with id "1"');
-        expect(run({ id: 2 })).toThrow('must be an object with id "1"');
+        expect(run(5)).toThrow('resolve() at /items/1: must be an object with id 1 ');
+        expect(run({ id: 2 })).toThrow('must be an object with id 1 ');
         expect(run({ id: 1, v: 3 })().value).toEqual(items({ id: 1, v: 3 }));
-        expect(run({ id: '1', v: 3 })().value).toEqual({ items: [{ id: '1', v: 3 }] });
+        expect(run({ id: '1', v: 3 })).toThrow('must be an object with id 1 ');
     });
 
     it('checks a whole replacement array against its id rule', () => {
@@ -317,5 +317,106 @@ describe('resolve() runs as a method of the options object', () => {
             },
         };
         expect(merge3({ a: 1 }, { a: 2 }, { a: 3 }, options).value).toEqual({ a: 3 });
+    });
+});
+
+describe('ids keep their type in id-merged arrays', () => {
+    const byId = { arrays: { '/items': { by: 'id' } } } as const;
+
+    it('treats 1 and "1" as different elements', () => {
+        const result = merge3<object>(
+            { items: [{ id: 1 }] },
+            { items: [{ id: 1 }] },
+            { items: [{ id: '1', y: 1 }] },
+            byId
+        );
+        expect(result).toMatchObject({ ok: true, value: { items: [{ id: '1', y: 1 }] } });
+    });
+
+    it('keeps the numeric id when the element merges', () => {
+        const result = merge3<object>(
+            { items: [{ id: 1, a: 0 }] },
+            { items: [{ id: 1, a: 1 }] },
+            { items: [{ id: 1, a: 0, b: 2 }] },
+            byId
+        );
+        expect(result.value).toEqual({ items: [{ id: 1, a: 1, b: 2 }] });
+    });
+
+    it('rejects a number and a string with the same text in one array', () => {
+        expect(() =>
+            merge3<object>({ items: [] }, { items: [{ id: 1 }, { id: '1' }] }, { items: [] }, byId)
+        ).toThrow(MergeInputError);
+    });
+
+    it('still writes the plain id into conflict paths', () => {
+        const result = merge3<object>(
+            { items: [{ id: 7, v: 0 }] },
+            { items: [{ id: 7, v: 1 }] },
+            { items: [{ id: 7, v: 2 }] },
+            byId
+        );
+        expect(result.conflicts.map(c => c.path)).toEqual(['/items/7/v']);
+    });
+
+    it('rejects a resolved element whose id changed type', () => {
+        expect(() =>
+            merge3<object>(
+                { items: [{ id: 7, v: 0 }] },
+                { items: [{ id: 7, v: 1 }] },
+                { items: [] },
+                { ...byId, resolve: () => ({ value: { id: '7', v: 3 } }) }
+            )
+        ).toThrow('must be an object with id 7');
+    });
+});
+
+describe('mergeAddedObjects', () => {
+    it('reports one add-add conflict for the whole object by default', () => {
+        const result = merge3<object>({}, { s: { a: 1 } }, { s: { b: 2 } });
+        expect(result.conflicts).toEqual([
+            { kind: 'add-add', path: '/s', ours: { a: 1 }, theirs: { b: 2 } },
+        ]);
+    });
+
+    it('merges objects both sides added, as if the base were {}', () => {
+        const result = merge3<object>(
+            {},
+            { s: { a: 1, c: 1 } },
+            { s: { b: 2, c: 3 } },
+            {
+                mergeAddedObjects: true,
+            }
+        );
+        expect(result.value).toEqual({ s: { a: 1, c: 1, b: 2 } });
+        expect(result.conflicts).toEqual([{ kind: 'add-add', path: '/s/c', ours: 1, theirs: 3 }]);
+    });
+
+    it('does not apply when the base held something else', () => {
+        const result = merge3<object>(
+            { s: 1 },
+            { s: { a: 1 } },
+            { s: { b: 2 } },
+            {
+                mergeAddedObjects: true,
+            }
+        );
+        expect(result.conflicts[0]?.kind).toBe('type');
+    });
+
+    it('counts identical additions like any other added object', () => {
+        const options = { strategies: { '/**': 'counter' }, mergeAddedObjects: true } as const;
+        expect(merge3<object>({}, { s: { n: 1 } }, { s: { n: 1 } }, options).value).toEqual({
+            s: { n: 2 },
+        });
+        expect(merge3<object>({}, { s: { n: 1, a: 1 } }, { s: { n: 1 } }, options).value).toEqual({
+            s: { n: 2, a: 1 },
+        });
+    });
+
+    it('validates the option', () => {
+        expect(() => merge3({}, {}, {}, { mergeAddedObjects: 'yes' as never })).toThrow(
+            'options.mergeAddedObjects'
+        );
     });
 });

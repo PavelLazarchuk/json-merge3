@@ -44,6 +44,7 @@ interface Context {
     readonly keyed: boolean;
     readonly strategies: readonly Pattern<Strategy>[];
     readonly counters: boolean;
+    readonly mergeAddedObjects: boolean;
     readonly maxDepth: number;
     readonly equal: Equality;
     readonly path: string[];
@@ -53,8 +54,12 @@ interface Context {
 
 interface Element {
     readonly by: string;
-    readonly id: string;
+    readonly key: string;
+    readonly id: string | number;
 }
+
+const keyOf = (id: string | number) => `${typeof id === 'number' ? 'n' : 's'}:${id}`;
+const segmentOf = (key: string) => key.slice(2);
 
 function checkArrayRule(rule: unknown, pattern: string): ArrayRule {
     if (rule === 'atomic' || rule === 'set') return rule;
@@ -96,12 +101,20 @@ function contextFrom(options: MergeOptions): Context {
     if (typeof options !== 'object' || options === null) {
         throw new TypeError('options: expected an object');
     }
-    const { prefer = 'ours', resolve, maxDepth = DEFAULT_MAX_DEPTH } = options;
+    const {
+        prefer = 'ours',
+        resolve,
+        maxDepth = DEFAULT_MAX_DEPTH,
+        mergeAddedObjects = false,
+    } = options;
     if (prefer !== 'ours' && prefer !== 'theirs') {
         throw new TypeError(`options.prefer: expected 'ours' or 'theirs'`);
     }
     if (resolve !== undefined && typeof resolve !== 'function') {
         throw new TypeError('options.resolve: expected a function');
+    }
+    if (typeof mergeAddedObjects !== 'boolean') {
+        throw new TypeError('options.mergeAddedObjects: expected a boolean');
     }
     if (!Number.isInteger(maxDepth) || maxDepth < 1) {
         throw new TypeError('options.maxDepth: expected a positive integer');
@@ -115,6 +128,7 @@ function contextFrom(options: MergeOptions): Context {
         keyed: arrays.some(pattern => typeof pattern.rule === 'object'),
         strategies,
         counters: strategies.some(pattern => pattern.rule === 'counter'),
+        mergeAddedObjects,
         maxDepth,
         equal: memoizedEqual(),
         path: [],
@@ -126,6 +140,7 @@ function contextFrom(options: MergeOptions): Context {
 interface Indexed {
     readonly order: string[];
     readonly items: Map<string, Json>;
+    readonly ids: Map<string, string | number>;
 }
 
 function indexById(
@@ -136,6 +151,8 @@ function indexById(
 ): Indexed {
     const order: string[] = [];
     const items = new Map<string, Json>();
+    const ids = new Map<string, string | number>();
+    const segments = new Set<string>();
     array.forEach((item, index) => {
         const fail = (message: string): never => {
             throw new MergeInputError(side, [...path, String(index)], message);
@@ -147,12 +164,19 @@ function indexById(
         if (typeof id !== 'string' && typeof id !== 'number') {
             fail(`has no string or number ${JSON.stringify(by)} to merge by`);
         }
-        const key = String(id);
+        const key = keyOf(id as string | number);
         if (items.has(key)) fail(`repeats ${by} ${JSON.stringify(id)} — ids must be unique`);
+        if (segments.has(segmentOf(key))) {
+            fail(
+                `has ${by} ${JSON.stringify(id)} next to the same id of another type — conflict paths could not tell them apart`
+            );
+        }
+        segments.add(segmentOf(key));
         order.push(key);
         items.set(key, item);
+        ids.set(key, id as string | number);
     });
-    return { order, items };
+    return { order, items, ids };
 }
 
 function checkKeyedArrays(context: Context, value: Json, side: string, path: string[]): void {
@@ -160,9 +184,9 @@ function checkKeyedArrays(context: Context, value: Json, side: string, path: str
         const rule = lookup(context.arrays, path);
         if (typeof rule === 'object') {
             const { order, items } = indexById(rule.by, side, value, path);
-            for (const id of order) {
-                path.push(id);
-                checkKeyedArrays(context, items.get(id) as Json, side, path);
+            for (const key of order) {
+                path.push(segmentOf(key));
+                checkKeyedArrays(context, items.get(key) as Json, side, path);
                 path.pop();
             }
         } else {
@@ -288,7 +312,7 @@ function checkResolution(
                     const id = isPlainObject(value) ? memberOf(value, element.by) : MISSING;
                     if (
                         (typeof id !== 'string' && typeof id !== 'number') ||
-                        String(id) !== element.id
+                        keyOf(id) !== element.key
                     ) {
                         throw new MergeInputError(
                             'resolve()',
@@ -347,7 +371,9 @@ function mayCount(context: Context, base: Slot, ours: Slot): boolean {
     if (typeof ours === 'number') {
         return lookupInherited(context.strategies, context.path) === 'counter';
     }
-    if (isPlainObject(ours)) return isPlainObject(base);
+    if (isPlainObject(ours)) {
+        return isPlainObject(base) || (base === MISSING && context.mergeAddedObjects);
+    }
     return (
         Array.isArray(ours) &&
         Array.isArray(base) &&
@@ -367,8 +393,11 @@ function mergeSlot(
     if (equal(base, ours)) return theirs;
     if (equal(base, theirs)) return ours;
     if (ours !== MISSING && theirs !== MISSING) {
-        if (isPlainObject(base) && isPlainObject(ours) && isPlainObject(theirs)) {
-            return mergeObjects(context, base, ours, theirs);
+        if (isPlainObject(ours) && isPlainObject(theirs)) {
+            if (isPlainObject(base)) return mergeObjects(context, base, ours, theirs);
+            if (base === MISSING && context.mergeAddedObjects) {
+                return mergeObjects(context, {}, ours, theirs);
+            }
         }
         if (Array.isArray(ours) && Array.isArray(theirs)) {
             const rule = lookup(context.arrays, context.path) ?? 'atomic';
@@ -486,17 +515,19 @@ function mergeById(
     const resolvedMark = context.resolved.length;
 
     const merged = new Map<string, Json>();
-    for (const id of new Set([...ours.order, ...theirs.order, ...base.order])) {
-        path.push(id);
+    for (const key of new Set([...ours.order, ...theirs.order, ...base.order])) {
+        const id = (ours.ids.get(key) ?? theirs.ids.get(key) ?? base.ids.get(key)) as
+            string | number;
+        path.push(segmentOf(key));
         const value = mergeSlot(
             context,
-            base.items.get(id) ?? MISSING,
-            ours.items.get(id) ?? MISSING,
-            theirs.items.get(id) ?? MISSING,
-            { by, id }
+            base.items.get(key) ?? MISSING,
+            ours.items.get(key) ?? MISSING,
+            theirs.items.get(key) ?? MISSING,
+            { by, key, id }
         );
         path.pop();
-        if (value !== MISSING) merged.set(id, value);
+        if (value !== MISSING) merged.set(key, value);
     }
 
     const common = new Set(only(only(base.order, ours.items), theirs.items));
